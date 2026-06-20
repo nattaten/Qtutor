@@ -359,8 +359,8 @@
       const rows = Object.entries(map)
         .map(([sid, d]) => {
           const studentId = Number(sid);
-          let totalEarned = 0;
-          let totalPossible = 0;
+          let totalPct = 0;          // เก็บผลรวม % ของแต่ละวิชา
+          let validSubjectCount = 0; // เก็บจำนวนวิชาที่มีคะแนนจริง
 
           // คำนวณเปอร์เซ็นต์แยกรายวิชา
           const subPcts = subjects.map(sub => {
@@ -371,10 +371,14 @@
               return null; // ไม่มีคะแนน หรือไม่ได้เข้าสอบวิชานี้เลย
             }
 
-            // รวมคะแนนเฉพาะวิชาที่มีตัวตนจริงเพื่อคิดเปอร์เซ็นต์รวม
-            totalEarned += earned;
-            totalPossible += possible;
-            return (earned / possible * 100).toFixed(1);
+            // คิด % ของวิชานี้เดี่ยวๆ
+            const currentSubPct = (earned / possible) * 100;
+            
+            // สะสม % และเพิ่มจำนวนวิชา
+            totalPct += currentSubPct;
+            validSubjectCount += 1;
+
+            return currentSubPct.toFixed(1);
           });
 
           return {
@@ -382,8 +386,8 @@
             nickname: students.find(s => s.id === studentId)?.nickname || 'นักเรียน',
             subPcts,
             hasAnyScore: d.hasAnyScore,
-            // คิด % รวม เฉพาะจากฐานคะแนนเต็มของวิชาที่สิทธิ์สอบจริงเท่านั้น
-            pct: totalPossible > 0 ? (totalEarned / totalPossible * 100) : 0
+            // 🔥 เปลี่ยนตรงนี้: เอา % แต่ละวิชามารวมกัน แล้วหารด้วยจำนวนวิชาที่มีคะแนนจริง
+            pct: validSubjectCount > 0 ? (totalPct / validSubjectCount) : 0
           };
         })
         // 🔥 เงื่อนไขเด็ด: กรองเอาเฉพาะคนที่มีคะแนนอย่างน้อย 1 วิชาเท่านั้น (ไม่มีทั้ง 3 วิชาตัดออก)
