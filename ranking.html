@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="th">
 <head>
   <meta charset="UTF-8" />
@@ -130,6 +130,12 @@
     let displayMode   = '';
 
     const colorMap = { 'วิทยาศาสตร์': 'emerald', 'คณิตศาสตร์': 'blue', 'ภาษาอังกฤษ': 'purple' };
+    function scoreColorClass(pct) {
+      return pct !== null && pct !== undefined ? (+pct >= 60 ? 'text-emerald-600' : 'text-red-500') : 'text-slate-300';
+    }
+    function scoreColorStyle(pct) {
+      return pct !== null && pct !== undefined ? (+pct >= 60 ? '#10b981' : '#ef4444') : '#94a3b8';
+    }
 
     // ─── INIT ──────────────────────────────────────────────────────────────────
     async function init() {
@@ -431,7 +437,7 @@
         const displayPct = `${r.pct.toFixed(1)}%`;
         
         const subCells = r.subPcts.map(v =>
-          `<td class="px-5 py-4 text-center font-bold text-slate-500">${v !== null ? v+'%' : '—'}</td>`
+          `<td class="px-5 py-4 text-center font-bold ${scoreColorClass(v)}">${v !== null ? v+'%' : '—'}</td>`
         ).join('');
 
         return `<tr class="${isMe ? 'bg-indigo-50/70' : ''} transition-colors">
@@ -440,7 +446,7 @@
           </td>
           <td class="px-5 py-4 font-bold ${isMe ? 'text-indigo-600' : 'text-slate-400'}">${displayName}</td>
           ${subCells}
-          <td class="px-5 py-4 text-right font-black ${isMe ? 'text-indigo-600' : 'text-slate-400'}">${displayPct}</td>
+          <td class="px-5 py-4 text-right font-black text-indigo-600">${displayPct}</td>
         </tr>`;
       }).join('');
 
@@ -450,13 +456,13 @@
         const rank = i + 1;
         const displayName = isMe ? `⭐ ${r.nickname}` : `นักเรียน #${rank}`;
         const displayPct = `${r.pct.toFixed(1)}%`;
-        const pctColor = isMe ? '#4f46e5' : '#334155';
+        const pctColor = '#4f46e5';
 
         const subBoxes = subjects.map((sub, idx) => {
           const scoreDisplay = r.subPcts[idx] !== null ? `${r.subPcts[idx]}%` : '—';
           return `<div class="subject-box">
             <div style="font-size:9px;color:#94a3b8;font-weight:700;margin-bottom:2px;text-transform:uppercase;">${sub}</div>
-            <div style="font-size:14px;font-weight:900;color:#1e293b;">${scoreDisplay}</div>
+            <div style="font-size:14px;font-weight:900;color:${scoreColorStyle(r.subPcts[idx])};">${scoreDisplay}</div>
           </div>`;
         }).join('');
 

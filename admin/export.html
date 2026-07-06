@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="th">
 <head>
   <meta charset="UTF-8" />
@@ -284,7 +284,6 @@
   <!-- Content -->
   <div class="content-area">
     <header>
-      <!-- Row 1: menu + title + save -->
       <div class="hdr-row1">
         <div style="display:flex;align-items:center;gap:8px;">
           <button class="menu-toggle" onclick="toggleSidebar()">☰</button>
@@ -293,7 +292,6 @@
         <button class="save-btn" onclick="saveCurrentView()">📸 บันทึกรูป</button>
       </div>
 
-      <!-- Row 2: course select + view tabs -->
       <div class="hdr-row2">
         <select id="courseSelect" onchange="onCourseChange()" class="ctrl-select">
           <option value="">-- เลือกคอร์ส --</option>
@@ -304,7 +302,6 @@
         </div>
       </div>
 
-      <!-- Row 3: student select (individual only) -->
       <div class="student-row" id="studentRow">
         <select id="studentSelect" onchange="renderIndividual()" class="student-sel">
           <option value="">-- เลือกนักเรียน --</option>
@@ -400,50 +397,43 @@
 
     /* ===== STATE ===== */
     let allStudents = [], students = [], allScores = [], allCourses = [];
-    // allSettings: rows from score_settings for the active course.
-    // Keyed access via settingsKey(testNumber, subject) -> { full_score, topic }
-    let allSettings = [];
+    let allSettings = [], allEnrollments = [], allSubjectsMeta = [];
     let courseInfo = null, activeTest = 0, chart = null;
     let currentSubjects = [], currentView = 'ranking';
 
     /* ===== SETTINGS LOOKUP HELPERS ===== */
-    // Build a fast lookup key from test_number + subject (same composite key as the DB constraint).
-    function settingsKey(courseCode, testNum, subject) {
-      return `${courseCode}__${testNum}__${subject}`;
-    } 
-
-    // Returns { full_score, topic } from score_settings, with safe fallbacks so nothing crashes.
+    // FIX: signature ชัดเจน (courseCode, testNum, subject) ตรงกับที่ใช้ทุกที่
     function getSettings(courseCode, testNum, subject) {
       const row = allSettings.find(
         r =>
           r.course_code === courseCode &&
-          r.test_number === testNum &&
-          r.subject === subject
+          +r.test_number === +testNum &&
+          r.subject      === subject
       );
-
       return {
         full_score: Number(row?.full_score || 0),
-        topic: row?.topic || null
+        topic:      row?.topic || null
       };
     }
 
     // Enrich a test_scores row with full_score and topic from score_settings.
-    // Returns a new object — never mutates the original.
-    function enrichScore(sc) {
-      const meta = getSettings(
-        sc.course_code,
-        sc.test_number,
-        sc.subject
-      );
+    function getFullScore(courseCode, testNum, subject) {
+      const meta = getSettings(courseCode, testNum, subject);
+      if (meta.full_score > 0) return meta.full_score;
 
-      return {
-        ...sc,
-        full_score: meta.full_score,
-        topic: meta.topic
-      };
+      const scores = allScores
+        .filter(s => s.course_code === courseCode && +s.test_number === +testNum && s.subject === subject && s.score != null)
+        .map(s => Number(s.score))
+        .filter(n => !Number.isNaN(n));
+      return scores.length ? Math.max(...scores) : 0;
     }
 
-    /* ===== SUBJECT ORDER: วิทย์ → คณิต → อังกฤษ → อื่นๆ ===== */
+    function enrichScore(sc) {
+      const meta = getSettings(sc.course_code, sc.test_number, sc.subject);
+      return { ...sc, full_score: getFullScore(sc.course_code, sc.test_number, sc.subject), topic: meta.topic };
+    }
+
+    /* ===== SUBJECT ORDER ===== */
     const SUBJECT_ORDER = [
       'วิทยาศาสตร์','วิทย์',
       'คณิตศาสตร์','คณิต',
@@ -465,33 +455,37 @@
     /* ===== COLOR MAP ===== */
     const PALETTE = ['#6366f1','#10b981','#3b82f6','#f59e0b','#a855f7','#ef4444'];
     function subjectColor(sub, idx) {
-      const map = {'วิทยาศาสตร์':'#10b981','วิทย์':'#10b981','คณิตศาสตร์':'#3b82f6','คณิต':'#3b82f6','ภาษาอังกฤษ':'#a855f7','อังกฤษ':'#a855f7','ภาษาไทย':'#f59e0b','สังคมศึกษา':'#64748b'};
+      const map = {
+        'วิทยาศาสตร์':'#10b981','วิทย์':'#10b981',
+        'คณิตศาสตร์':'#3b82f6','คณิต':'#3b82f6',
+        'ภาษาอังกฤษ':'#a855f7','อังกฤษ':'#a855f7',
+        'ภาษาไทย':'#f59e0b',
+        'สังคมศึกษา':'#64748b'
+      };
       return map[sub] || PALETTE[idx % PALETTE.length];
     }
 
     /* ===== INIT ===== */
     async function init() {
       try {
-        // Fetch courses, students, test_scores, AND score_settings in one parallel round-trip.
-        // score_settings is the source of truth for full_score and topic.
-        // test_scores contains only: student_id, course_code, test_number, subject, score.
-        const [cRes, sRes, scRes, stRes] = await Promise.all([
+        const [cRes, sRes, scRes, stRes, eRes, subRes] = await Promise.all([
           db.from('courses')
             .select('*')
             .eq('is_active', true)
             .order('sort_order', { ascending: true }),
           db.from('students').select('*'),
-          // Fetch only the columns that test_scores now owns — no full_score, no topic.
-          db.from('test_scores').select('student_id, course_code, test_number, subject, score'),
-          // Single fetch for ALL settings across ALL courses.
-          // onCourseChange will filter to the active course_code before using.
-          db.from('score_settings').select('course_code, test_number, subject, full_score, topic')
+          db.from('test_scores').select('student_id, course_code, test_number, subject, score').limit(100000),
+          db.from('score_settings').select('course_code, test_number, subject, full_score, topic').limit(100000),
+          db.from('enrollments').select('course_code, student_id, sort_order, students(id, nickname, full_name)').limit(100000),
+          db.from('subjects').select('course_code, subject_name, sort_order').limit(100000)
         ]);
 
-        allCourses   = cRes.data  || [];
-        allStudents  = sRes.data  || [];
-        allScores    = scRes.data || [];   // raw rows — no full_score/topic yet
-        allSettings  = stRes.data || [];   // metadata from score_settings
+        allCourses  = cRes.data  || [];
+        allStudents = sRes.data  || [];
+        allScores   = scRes.data || [];
+        allSettings = stRes.data || [];
+        allEnrollments = eRes.data || [];
+        allSubjectsMeta = subRes.data || [];
 
         const sel = document.getElementById('courseSelect');
 
@@ -509,27 +503,84 @@
       }
     }
 
+
+    async function refreshCourseData(code) {
+      const [scRes, stRes, eRes, subRes] = await Promise.all([
+        db.from('test_scores')
+          .select('student_id, course_code, test_number, subject, score')
+          .eq('course_code', code)
+          .limit(100000),
+        db.from('score_settings')
+          .select('course_code, test_number, subject, full_score, topic')
+          .eq('course_code', code)
+          .limit(100000),
+        db.from('enrollments')
+          .select('course_code, student_id, sort_order, students(id, nickname, full_name)')
+          .eq('course_code', code)
+          .order('sort_order', { ascending: true })
+          .order('student_id', { ascending: true })
+          .limit(100000),
+        db.from('subjects')
+          .select('course_code, subject_name, sort_order')
+          .eq('course_code', code)
+          .order('sort_order', { ascending: true })
+          .limit(100000)
+      ]);
+
+      if (scRes.error) throw scRes.error;
+      if (stRes.error) throw stRes.error;
+      if (eRes.error) throw eRes.error;
+      if (subRes.error) throw subRes.error;
+
+      allScores = scRes.data || [];
+      allSettings = stRes.data || [];
+      allEnrollments = eRes.data || [];
+      allSubjectsMeta = subRes.data || [];
+    }
+
     async function onCourseChange() {
       const code = document.getElementById('courseSelect').value;
       if (!code) return;
       courseInfo = allCourses.find(c => c.course_code === code) || null;
+      await refreshCourseData(code);
 
-      // Raw rows for this course (score only — no full_score/topic in test_scores).
       const rawCourseScores = allScores.filter(s => s.course_code === code);
-
-      // Enrich every row with full_score + topic pulled from allSettings.
-      // allSettings was fetched once in init() — no extra DB call needed here.
       const cs = rawCourseScores.map(enrichScore);
 
-      currentSubjects = sortSubjects([...new Set(cs.map(s => s.subject))]);
+      const subjectRows = allSubjectsMeta
+        .filter(s => s.course_code === code)
+        .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0))
+        .map(s => s.subject_name);
+      const settingSubjects = allSettings
+        .filter(s => s.course_code === code)
+        .map(s => s.subject);
+      currentSubjects = sortSubjects([...new Set([...subjectRows, ...settingSubjects, ...cs.map(s => s.subject)])]);
 
-      const ids = new Set(cs.map(s => s.student_id));
-      students = allStudents.filter(s => ids.has(s.id));
+      const studentById = new Map(allStudents.map(s => [+s.id, s]));
+      const enrolledRows = allEnrollments
+        .filter(e => e.course_code === code)
+        .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0) || (+a.student_id) - (+b.student_id));
+
+      if (enrolledRows.length) {
+        students = enrolledRows.map(e => {
+          const fromJoin = e.students || {};
+          const fromStudents = studentById.get(+e.student_id) || {};
+          return {
+            ...fromStudents,
+            ...fromJoin,
+            id: +e.student_id,
+            nickname: fromJoin.nickname || fromStudents.nickname || fromJoin.full_name || fromStudents.full_name || `ID ${e.student_id}`
+          };
+        });
+      } else {
+        const ids = new Set(cs.map(s => +s.student_id));
+        students = allStudents.filter(s => ids.has(+s.id));
+      }
 
       updateStudentSelect();
       activeTest = 0;
 
-      const tests = [...new Set(cs.map(s => s.test_number))].sort((a,b) => a-b);
+      const tests = [...new Set(cs.map(s => +s.test_number))].sort((a,b) => a-b);
       renderTestStrip(tests);
 
       if (currentView === 'ranking') renderRanking();
@@ -542,14 +593,14 @@
         students.map(s => `<option value="${s.id}">${s.nickname}</option>`).join('');
     }
 
-    /* ===== VIEW SWITCH (tab) ===== */
+    /* ===== VIEW SWITCH ===== */
     function switchView(view, btn) {
       currentView = view;
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
 
       const isInd = view === 'individual';
-      document.getElementById('rankingView').style.display = isInd ? 'none' : 'block';
+      document.getElementById('rankingView').style.display    = isInd ? 'none' : 'block';
       document.getElementById('individualView').style.display = isInd ? 'block' : 'none';
       document.getElementById('studentRow').classList.toggle('show', isInd);
       document.getElementById('testStrip').closest('.strip-wrap').style.display = isInd ? 'none' : 'block';
@@ -560,7 +611,8 @@
     /* ===== TEST STRIP ===== */
     function renderTestStrip(tests) {
       const strip = document.getElementById('testStrip');
-      strip.innerHTML = `<div class="t-chip active" onclick="selectTest(0, this)">รวม</div>` +
+      strip.innerHTML =
+        `<div class="t-chip active" onclick="selectTest(0, this)">รวม</div>` +
         tests.map(t => `<div class="t-chip" onclick="selectTest(${t}, this)">ครั้งที่ ${t}</div>`).join('');
     }
 
@@ -576,26 +628,33 @@
       const code = document.getElementById('courseSelect').value;
       if (!code) return;
 
-      // Enrich all scores for this course from score_settings (full_score + topic).
       const cs       = allScores.filter(s => s.course_code === code).map(enrichScore);
-      const filtered = activeTest === 0 ? cs : cs.filter(s => s.test_number === activeTest);
+      const filtered = activeTest === 0 ? cs : cs.filter(s => +s.test_number === +activeTest);
       const courseName = document.getElementById('courseSelect').selectedOptions[0]?.text || '';
 
-      document.getElementById('rankTitle').textContent = activeTest === 0 ? 'สรุปภาพรวมสะสม' : `การสอบครั้งที่ ${activeTest}`;
+      document.getElementById('rankTitle').textContent =
+        activeTest === 0 ? 'สรุปภาพรวมสะสม' : `การสอบครั้งที่ ${activeTest}`;
       document.getElementById('rankCourse').textContent = courseName;
 
-      // Build per-student data using full_score from score_settings (via enrichScore).
+      // FIX: initialize subs ด้วย subject name เป็น key แล้ว guard ตอน accumulate
       const map = {};
+      students.forEach(student => {
+        const sid = +student.id;
+        map[sid] = { subs: {} };
+        currentSubjects.forEach(s => map[sid].subs[s] = { s: 0, f: 0 });
+      });
+
       filtered.forEach(sc => {
-        if (sc.score == null) return;            // skip rows with no score entered
-        const sid = sc.student_id;
-        if (!map[sid]) { 
-          map[sid] = { subs:{} }; 
-          currentSubjects.forEach(s => map[sid].subs[s] = {s:0,f:0}); 
+        if (sc.score == null) return;
+        const sid = +sc.student_id;
+        if (!map[sid]) {
+          map[sid] = { subs: {} };
+          currentSubjects.forEach(s => map[sid].subs[s] = { s: 0, f: 0 });
         }
-        if (map[sid].subs[sc.subject]) {
+        // FIX: ใช้ (sc.subject in map[sid].subs) แทน truthy check เพื่อป้องกัน subject นอก currentSubjects
+        if (sc.subject in map[sid].subs) {
           map[sid].subs[sc.subject].s += +sc.score;
-          map[sid].subs[sc.subject].f += +sc.full_score;   // from score_settings
+          map[sid].subs[sc.subject].f += +sc.full_score;
         }
       });
 
@@ -603,31 +662,27 @@
         let totalPct = 0;
         let validSubjectCount = 0;
 
-        // 1. คำนวณเปอร์เซ็นต์แยกรายวิชา
+        // FIX: สร้าง subs เป็น array ตาม currentSubjects (ตรงกับที่ renderRankTable/Cards ใช้งาน)
         const subs = currentSubjects.map(sub => {
-          const hasScore = d.subs[sub]?.f > 0;
-          if (hasScore) {
-            const currentSubPct = (d.subs[sub].s / d.subs[sub].f) * 100;
-            
-            // สะสมเปอร์เซ็นต์และนับจำนวนวิชาที่มีคะแนนจริง
-            totalPct += currentSubPct;
-            validSubjectCount += 1;
-            
-            return currentSubPct;
+          const entry = d.subs[sub];
+          if (entry && entry.f > 0) {
+            const subPct = (entry.s / entry.f) * 100;
+            totalPct += subPct;
+            validSubjectCount++;
+            return subPct;
           }
           return null;
         });
 
-        // 2. คำนวณเปอร์เซ็นต์รวม (pct) โดยเอาผลรวม % แต่ละวิชา หารด้วย จำนวนวิชาที่มีคะแนน
         const pct = validSubjectCount > 0 ? (totalPct / validSubjectCount) : 0;
 
         return {
           id: +sid,
-          nickname: students.find(s => s.id === +sid)?.nickname || '—',
+          nickname: students.find(s => +s.id === +sid)?.nickname || '—',
           subs,
-          pct: pct // 🔥 เปลี่ยนมาใช้ตัวเฉลี่ยจากเปอร์เซ็นต์ตรงนี้แล้วครับ
+          pct
         };
-      }).sort((a,b) => b.pct - a.pct);
+      }).sort((a, b) => b.pct - a.pct);
 
       renderStats(rows, cs);
       renderHeroMetrics(rows);
@@ -635,7 +690,7 @@
       renderRankTable(rows);
       renderRankCards(rows);
     }
-    
+
     function renderStats(rows, cs) {
       const avg = rows.length ? rows.reduce((a,b) => a + b.pct, 0) / rows.length : 0;
       const top = rows[0];
@@ -649,15 +704,17 @@
     }
 
     function renderHeroMetrics(rows) {
-      const overall = rows.length ? (rows.reduce((a,b) => a+b.pct,0)/rows.length).toFixed(1)+'%' : '-';
+      const overall = rows.length
+        ? (rows.reduce((a,b) => a+b.pct,0)/rows.length).toFixed(1)+'%'
+        : '-';
       let html = `<div class="metric-box"><div class="metric-lbl">เฉลี่ยรวม</div><p class="metric-val">${overall}</p></div>`;
       currentSubjects.forEach((sub, idx) => {
         const vals = rows.map(r => r.subs[idx]).filter(v => v !== null);
-        const avg = vals.length ? (vals.reduce((a,b) => a+b,0)/vals.length).toFixed(1)+'%' : '-';
+        const avg  = vals.length ? (vals.reduce((a,b) => a+b,0)/vals.length).toFixed(1)+'%' : '-';
         html += `<div class="metric-box"><div class="metric-lbl">${sub}</div><p class="metric-val">${avg}</p></div>`;
       });
       const grid = document.getElementById('heroMetrics');
-      const cols = Math.min(1 + currentSubjects.length, 4);
+      const cols  = Math.min(1 + currentSubjects.length, 4);
       grid.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
       grid.innerHTML = html;
     }
@@ -670,8 +727,6 @@
         return;
       }
 
-      // Topics now come from score_settings (via enrichScore), not test_scores.
-      // One canonical topic per (test_number, subject) pair — no per-student duplication.
       const hasTopics = currentSubjects.some(sub => filtered.some(f => f.subject === sub && f.topic));
       if (!hasTopics) {
         card.style.display = 'none';
@@ -683,24 +738,21 @@
         activeTest === 0 ? '📚 ภาพรวมเนื้อหาการสอบทั้งหมด' : '📖 เนื้อหาที่สอบครั้งนี้';
 
       document.getElementById('topicsGrid').innerHTML = currentSubjects.map(sub => {
-        // De-duplicate topics per subject (multiple students share the same topic row).
-        // Sort by test_number so the list is chronological.
         const topics = [
           ...new Set(
             filtered
               .filter(f => f.subject === sub && f.topic)
-              .sort((a, b) => a.test_number - b.test_number)
+              .sort((a, b) => +a.test_number - +b.test_number)
               .map(f => f.topic)
           )
         ];
-
         return `
           <div class="topic-box">
             <div class="topic-sub">${sub}</div>
             <div class="topic-nm">
               ${topics.length
                 ? (activeTest === 0
-                    ? topics.map((t, i) => `<div class="mb-1">${i + 1}. ${t}</div>`).join('')
+                    ? topics.map((t, i) => `<div class="mb-1">${i+1}. ${t}</div>`).join('')
                     : topics.join(', '))
                 : '<span style="color:#cbd5e1;font-style:italic;">ไม่มีข้อมูลเนื้อหา</span>'
               }
@@ -714,11 +766,14 @@
     }
 
     function renderRankTable(rows) {
-      // Show topic under subject name in the header (from score_settings via getSettings).
-      // For "all tests" view (activeTest === 0), topics may differ per test so we omit them.
+      // FIX: ดึง courseCode จาก select แล้วส่งเข้า getSettings ครบทั้ง 3 args
+      const code = document.getElementById('courseSelect').value;
+
       const subCols = currentSubjects.map(sub => {
-        const meta  = activeTest !== 0 ? getSettings(activeTest, sub) : null;
-        const topic = meta?.topic ? `<div style="font-size:9px;font-weight:500;color:#a5b4fc;margin-top:2px;">${meta.topic}</div>` : '';
+        const meta  = (activeTest !== 0) ? getSettings(code, activeTest, sub) : null;
+        const topic = meta?.topic
+          ? `<div style="font-size:9px;font-weight:500;color:#a5b4fc;margin-top:2px;">${meta.topic}</div>`
+          : '';
         return `<th style="text-align:center;min-width:70px;">${sub}${topic}</th>`;
       }).join('');
 
@@ -743,7 +798,7 @@
       const cols = Math.max(1, Math.min(currentSubjects.length, 4));
       document.getElementById('rankCards').innerHTML = rows.map((r, i) => {
         const bClass = i===0?'r1':i===1?'r2':i===2?'r3':'rn';
-        const subBoxes = r.subs.map((s,idx) => `
+        const subBoxes = r.subs.map((s, idx) => `
           <div class="sub-box">
             <div class="sub-lbl">${currentSubjects[idx]}</div>
             <div class="sub-score" style="color:${rankColor(s)};">${s !== null ? s.toFixed(1)+'%' : '—'}</div>
@@ -768,57 +823,60 @@
 
       const code = document.getElementById('courseSelect').value;
 
-      // Enrich this student's scores with full_score + topic from score_settings.
       const mySc = allScores
-        .filter(sc => sc.student_id == sid && sc.course_code === code)
+        .filter(sc => +sc.student_id === +sid && sc.course_code === code)
         .map(enrichScore)
-        .sort((a,b) => a.test_number - b.test_number);
+        .sort((a, b) => +a.test_number - +b.test_number);
 
-      const tests    = [...new Set(mySc.map(m => m.test_number))].sort((a,b) => a-b);
+      const tests    = [...new Set(mySc.map(m => +m.test_number))].sort((a,b) => a-b);
       const subjects = sortSubjects([...new Set(mySc.map(m => m.subject))]);
       const courseName = document.getElementById('courseSelect').selectedOptions[0]?.text || '';
 
-      // Totals use full_score from score_settings (via enrichScore), not test_scores.
       const totalS = mySc.filter(m => m.score != null).reduce((a,b) => a + +b.score, 0);
       const totalF = mySc.filter(m => m.score != null).reduce((a,b) => a + +b.full_score, 0);
 
-      document.getElementById('iName').textContent = `น้อง${s.nickname}`;
-      document.getElementById('iCourse').textContent = courseName;
-      document.getElementById('iTotalPct').textContent = totalF > 0 ? (totalS/totalF*100).toFixed(1)+'%' : '—%';
+      document.getElementById('iName').textContent    = `น้อง${s.nickname}`;
+      document.getElementById('iCourse').textContent  = courseName;
+      document.getElementById('iTotalPct').textContent =
+        totalF > 0 ? (totalS/totalF*100).toFixed(1)+'%' : '—%';
 
       renderProgressChart(mySc, tests, subjects);
 
-      if (courseInfo?.score_display_mode === 'test_summary') renderSummaryTable(mySc, tests, subjects);
-      else renderBySubject(mySc, subjects, s.nickname);
+      if (courseInfo?.score_display_mode === 'test_summary')
+        renderSummaryTable(mySc, tests, subjects);
+      else
+        renderBySubject(mySc, subjects, s.nickname);
     }
 
     function renderProgressChart(mySc, tests, subjects) {
       if (chart) chart.destroy();
       const labels   = tests.map(t => `ครั้งที่ ${t}`);
-      // full_score is already enriched from score_settings on every row in mySc.
       const datasets = subjects.map((sub, idx) => ({
         label: sub,
         data: tests.map(t => {
-          const r = mySc.find(m => m.test_number===t && m.subject===sub);
-          // Guard: skip rows with no score or zero full_score (no crash if settings missing).
+          const r = mySc.find(m => +m.test_number === +t && m.subject===sub);
           return (r && r.score != null && r.full_score > 0)
             ? +(r.score / r.full_score * 100).toFixed(1)
             : null;
         }),
-        borderColor: subjectColor(sub, idx), borderWidth: 2, tension: 0.35, pointRadius: 4, spanGaps: true, fill: false
+        borderColor: subjectColor(sub, idx),
+        borderWidth: 2, tension: 0.35, pointRadius: 4, spanGaps: true, fill: false
       }));
 
       const overallData = tests.map(t => {
-        const rows = mySc.filter(m => m.test_number===t && m.score != null);
-        const s = rows.reduce((a,b) => a + +b.score, 0);
-        const f = rows.reduce((a,b) => a + +b.full_score, 0);   // from score_settings
+        const rowsT = mySc.filter(m => +m.test_number === +t && m.score != null);
+        const s     = rowsT.reduce((a,b) => a + +b.score, 0);
+        const f     = rowsT.reduce((a,b) => a + +b.full_score, 0);
         return f > 0 ? +(s/f*100).toFixed(1) : null;
       });
-      datasets.push({ label: 'ภาพรวม', data: overallData, borderColor: '#0f172a', borderWidth: 3, pointRadius: 5, fill: false, tension: 0.35, borderDash: [6,4] });
+      datasets.push({
+        label: 'ภาพรวม', data: overallData, borderColor: '#0f172a',
+        borderWidth: 3, pointRadius: 5, fill: false, tension: 0.35, borderDash: [6,4]
+      });
 
       const allVals = datasets.flatMap(d => d.data).filter(v => v !== null);
-      const minVal = allVals.length ? Math.min(...allVals) : 0;
-      const yMin = minVal > 20 ? Math.floor((minVal-10)/10)*10 : 0;
+      const minVal  = allVals.length ? Math.min(...allVals) : 0;
+      const yMin    = minVal > 20 ? Math.floor((minVal-10)/10)*10 : 0;
 
       chart = new Chart(document.getElementById('progressChart'), {
         type: 'line',
@@ -826,18 +884,27 @@
         options: {
           responsive: true, maintainAspectRatio: false,
           scales: {
-            y: { min: yMin, max: 100, ticks: { font:{size:10}, callback: v => v+'%' }, grid: { color:'rgba(0,0,0,0.04)' } },
+            y: {
+              min: yMin, max: 100,
+              ticks: { font:{size:10}, callback: v => v+'%' },
+              grid: { color:'rgba(0,0,0,0.04)' }
+            },
             x: { ticks: { font:{size:10} }, grid: { display:false } }
           },
-          plugins: { legend: { position:'bottom', labels: { boxWidth:8, font:{size:10,weight:'bold'}, padding:10 } } }
+          plugins: {
+            legend: { position:'bottom', labels:{ boxWidth:8, font:{size:10,weight:'bold'}, padding:10 } }
+          }
         },
         plugins: [{
           id: 'line60',
           beforeDraw(c) {
             const {ctx, chartArea:{left,right}, scales:{y}} = c;
             const yPos = y.getPixelForValue(60);
-            ctx.save(); ctx.strokeStyle='#ef4444'; ctx.setLineDash([5,5]); ctx.lineWidth=1.2; ctx.globalAlpha=0.5;
-            ctx.beginPath(); ctx.moveTo(left,yPos); ctx.lineTo(right,yPos); ctx.stroke(); ctx.restore();
+            ctx.save();
+            ctx.strokeStyle='#ef4444'; ctx.setLineDash([5,5]);
+            ctx.lineWidth=1.2; ctx.globalAlpha=0.5;
+            ctx.beginPath(); ctx.moveTo(left,yPos); ctx.lineTo(right,yPos);
+            ctx.stroke(); ctx.restore();
           }
         }]
       });
@@ -851,15 +918,9 @@
 
         const rows = subRows.map(row => {
           const fullScore = row.full_score > 0 ? row.full_score : null;
-          
-          // คิด % แยกแต่ละรอบเดี่ยวๆ 
-          const pct = fullScore ? (row.score / fullScore * 100) : 0;
-          
-          const scoreDisp = fullScore
-            ? `${row.score}/${fullScore}`
-            : `${row.score}/N/A`;
+          const pct       = fullScore ? (row.score / fullScore * 100) : 0;
+          const scoreDisp = fullScore ? `${row.score}/${fullScore}` : `${row.score}/N/A`;
           const topicDisp = row.topic || '-';
-          
           return `<tr>
             <td style="color:#94a3b8;font-weight:700;width:46px;">T${row.test_number}</td>
             <td style="color:#0f172a;">${topicDisp}</td>
@@ -885,15 +946,13 @@
     }
 
     function renderSummaryTable(mySc, tests, subjects) {
-      // Show topic under each subject in the header.
-      // For summary mode every test may have a different topic, so we list all unique ones.
       const headerHtml = `<tr>
         <th style="width:60px;">ครั้งที่</th>
         ${subjects.map(s => {
           const topics = [...new Set(
             mySc
               .filter(m => m.subject === s && m.topic)
-              .sort((a,b) => a.test_number - b.test_number)
+              .sort((a,b) => +a.test_number - +b.test_number)
               .map(m => m.topic)
           )];
           const topicLine = topics.length
@@ -905,20 +964,15 @@
       </tr>`;
 
       const rowsHtml = tests.map(t => {
-        let totalPct = 0;          // ไว้เก็บผลรวม % ของแต่ละวิชาในรอบนี้
-        let validSubjectCount = 0; // ไว้เก็บจำนวนวิชาที่มีคะแนนจริงในรอบนี้
+        let totalPct = 0;
+        let validSubjectCount = 0;
 
         const cells = subjects.map(sub => {
-          const row = mySc.find(m => m.test_number===t && m.subject===sub && m.score != null);
+          const row = mySc.find(m => +m.test_number === +t && m.subject===sub && m.score != null);
           if (row) {
             const full = row.full_score > 0 ? row.full_score : null;
             const p    = full ? (row.score / full * 100) : 0;
-            
-            if (full) {
-              totalPct += p;          // บวกเปอร์เซ็นต์ของวิชานี้เข้าไป
-              validSubjectCount += 1; // นับจำนวนวิชาเพิ่มขึ้น 1
-            }
-
+            if (full) { totalPct += p; validSubjectCount++; }
             return full
               ? `<td style="text-align:center;"><span class="pct-text ${p>=60?'pct-pass':'pct-fail'}">${p.toFixed(0)}%</span></td>`
               : `<td style="text-align:center;color:#94a3b8;">N/A</td>`;
@@ -926,7 +980,6 @@
           return `<td style="text-align:center;color:#cbd5e1;">-</td>`;
         }).join('');
 
-        // คิดเปอร์เซ็นต์รวมเฉลี่ยจากการนำเปอร์เซ็นต์แต่ละวิชามารวมกัน แล้วหารด้วยจำนวนวิชาที่มีคะแนนจริง
         const tp = validSubjectCount > 0 ? (totalPct / validSubjectCount).toFixed(0) : 0;
         return `<tr>
           <td style="font-weight:700;color:#0f172a;">ครั้งที่ ${t}</td>
@@ -956,38 +1009,52 @@
       const btns = el.querySelectorAll('button');
       btns.forEach(b => b.style.visibility = 'hidden');
       try {
-        const canvas = await html2canvas(el, { scale: 3, useCORS: true, backgroundColor: '#ffffff', logging: false });
+        const canvas = await html2canvas(el, {
+          scale: 3, useCORS: true, backgroundColor: '#ffffff', logging: false
+        });
         const link = document.createElement('a');
         link.download = `Qtutor_${name}.png`;
         link.href = canvas.toDataURL('image/png', 1.0);
         link.click();
-      } finally { btns.forEach(b => b.style.visibility = 'visible'); }
+      } finally {
+        btns.forEach(b => b.style.visibility = 'visible');
+      }
     }
 
     async function saveCurrentView() {
       const elId = currentView === 'ranking' ? 'rankingView' : 'individualView';
-      const el = document.getElementById(elId);
+      const el   = document.getElementById(elId);
       const btns = el.querySelectorAll('button');
       btns.forEach(b => b.style.visibility = 'hidden');
       const code = document.getElementById('courseSelect').value;
-      const sid = document.getElementById('studentSelect').value;
-      const s = students.find(x => x.id == sid);
-      const name = currentView === 'ranking' ? `Ranking_${code}` : `Individual_${s ? s.nickname : 'Student'}`;
+      const sid  = document.getElementById('studentSelect').value;
+      const s    = students.find(x => x.id == sid);
+      const name = currentView === 'ranking'
+        ? `Ranking_${code}`
+        : `Individual_${s ? s.nickname : 'Student'}`;
       try {
-        const canvas = await html2canvas(el, { scale: 2, useCORS: true, backgroundColor: '#f8fafc', logging: false });
+        const canvas = await html2canvas(el, {
+          scale: 2, useCORS: true, backgroundColor: '#f8fafc', logging: false
+        });
         const link = document.createElement('a');
         link.download = `${name}.png`;
         link.href = canvas.toDataURL('image/png', 0.95);
         link.click();
-      } finally { btns.forEach(b => b.style.visibility = 'visible'); }
+      } finally {
+        btns.forEach(b => b.style.visibility = 'visible');
+      }
     }
 
     /* ===== SIDEBAR ===== */
     function toggleSidebar() { document.getElementById('sidebar').classList.toggle('open'); }
-    function closeSidebar() { document.getElementById('sidebar').classList.remove('open'); }
-    function logout() { if (confirm('ออกจากระบบ?')) { sessionStorage.clear(); location.href = 'index.html'; } }
+    function closeSidebar()  { document.getElementById('sidebar').classList.remove('open'); }
+    function logout() {
+      if (confirm('ออกจากระบบ?')) { sessionStorage.clear(); location.href = 'index.html'; }
+    }
 
     init();
   </script>
 </body>
 </html>
+
+
