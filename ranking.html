@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="th">
 <head>
   <meta charset="UTF-8" />
@@ -137,6 +137,25 @@
       return pct !== null && pct !== undefined ? (+pct >= 60 ? '#10b981' : '#ef4444') : '#94a3b8';
     }
 
+    // Helper function to fetch all rows page-by-page from Supabase (bypassing the 1000 max_rows server limit)
+    async function fetchAll(fetchFn) {
+      let allData = [];
+      let from = 0;
+      const step = 1000;
+      let hasMore = true;
+      while (hasMore) {
+        const { data, error } = await fetchFn(from, from + step - 1);
+        if (error) throw error;
+        allData = allData.concat(data || []);
+        if (!data || data.length < step) {
+          hasMore = false;
+        } else {
+          from += step;
+        }
+      }
+      return allData;
+    }
+
     // ─── INIT ──────────────────────────────────────────────────────────────────
     async function init() {
       const userData = JSON.parse(sessionStorage.getItem('student_user'));
@@ -149,21 +168,30 @@
       document.getElementById('heroCourse').textContent = userData.course_name;
 
       try {
-        const [sRes, scRes, ssRes, cRes] = await Promise.all([
+        const [enrolledData, scoresData, settingsData, courseRes] = await Promise.all([
           // 1. Enrolled students with nickname via join
-          db.from('enrollments')
-            .select('student_id, students!inner(id, nickname)')
-            .eq('course_code', userData.course_code),
+          fetchAll((from, to) => 
+            db.from('enrollments')
+              .select('student_id, students!inner(id, nickname)')
+              .eq('course_code', userData.course_code)
+              .range(from, to)
+          ),
 
           // 2. Raw student scores (no topic / full_score here)
-          db.from('test_scores')
-            .select('student_id, test_number, subject, score, is_absent')
-            .eq('course_code', userData.course_code),
+          fetchAll((from, to) =>
+            db.from('test_scores')
+              .select('student_id, test_number, subject, score, is_absent')
+              .eq('course_code', userData.course_code)
+              .range(from, to)
+          ),
 
           // 3. Test metadata — full_score and topic live here now
-          db.from('score_settings')
-            .select('test_number, subject, full_score, topic')
-            .eq('course_code', userData.course_code),
+          fetchAll((from, to) =>
+            db.from('score_settings')
+              .select('test_number, subject, full_score, topic')
+              .eq('course_code', userData.course_code)
+              .range(from, to)
+          ),
 
           // 4. Course display mode
           db.from('courses')
@@ -173,14 +201,14 @@
         ]);
 
         // Flatten the nested join result into a simple { id, nickname } array
-        students = (sRes.data || []).map(row => ({
+        students = (enrolledData || []).map(row => ({
           id:       Number(row.student_id),
           nickname: row.students?.nickname || 'ไม่ระบุชื่อ'
         }));
 
-        allScores     = scRes.data  || [];
-        scoreSettings = ssRes.data  || [];
-        displayMode   = cRes.data?.score_display_mode;
+        allScores     = scoresData  || [];
+        scoreSettings = settingsData  || [];
+        displayMode   = courseRes.data?.score_display_mode;
 
         // Build O(1) lookup map for full_score and topic
         settingsMap = {};
@@ -230,6 +258,8 @@
     // ─── TEST STRIP ────────────────────────────────────────────────────────────
 
     function buildTestStrip() {
+      // ✅ FIX: รวมรอบสอบจากทั้ง test_scores และ score_settings
+      // เดิมดึงจาก allScores อย่างเดียวอยู่แล้วซึ่งถูกต้อง แต่คงไว้เพื่อความชัดเจน
       const tests = [...new Set(allScores.map(s => s.test_number))].sort((a, b) => a - b);
       const strip = document.getElementById('testStrip');
       strip.innerHTML = `<button class="test-chip active" onclick="selectTest(0,this)">รวม</button>`;
@@ -252,10 +282,19 @@
         ? allScores
         : allScores.filter(s => s.test_number === activeTest);
 
-      // Subject list is authoritative from score_settings, not test_scores
+      // ✅ FIX: รายชื่อวิชาต้องเป็น "union" ของ score_settings และ test_scores
+      // เดิมดึงจาก score_settings เพียงอย่างเดียว หากยังไม่ได้ตั้งค่า full_score/topic
+      // ของรอบสอบนั้น (มักเกิดกับรอบหลังๆ ที่เพิ่งกรอกคะแนน) วิชานั้นจะหายไปทั้งคอลัมน์
+      // ทำให้นักเรียนที่มีคะแนนเฉพาะในวิชานั้นถูกตัดออกจากอันดับไปด้วย (hasAnyScore = false)
       const subjects = activeTest === 0
-        ? [...new Set(scoreSettings.map(s => s.subject))]
-        : [...new Set(scoreSettings.filter(s => s.test_number === activeTest).map(s => s.subject))];
+        ? [...new Set([
+            ...scoreSettings.map(s => s.subject),
+            ...allScores.map(s => s.subject)
+          ])]
+        : [...new Set([
+            ...scoreSettings.filter(s => s.test_number === activeTest).map(s => s.subject),
+            ...filtered.map(s => s.subject)
+          ])];
 
       document.getElementById('heroTitle').textContent =
         activeTest === 0 ? 'สรุปภาพรวมสะสม' : `การสอบครั้งที่ ${activeTest}`;
@@ -314,8 +353,14 @@
     // ─── RANKING ───────────────────────────────────────────────────────────────
     function renderRanking(filtered, subjects) {
       // 1. ตรวจสอบรอบการสอบ (เก็บตัวแปรเพื่อใช้หาจำนวนเต็ม)
+      // ✅ FIX: รวมรอบสอบจากทั้ง score_settings และ test_scores เช่นกัน
+      // เดิมดึงจาก scoreSettings อย่างเดียว ถ้าทั้งรอบสอบยังไม่มีการตั้งค่า score_settings เลย
+      // (ยังไม่ตั้งคะแนนเต็ม) รอบนั้นจะไม่ถูกนับรวมในมุมมอง "รวม" เลย
       const testNumbers = activeTest === 0
-        ? [...new Set(scoreSettings.map(s => s.test_number))]
+        ? [...new Set([
+            ...scoreSettings.map(s => s.test_number),
+            ...allScores.map(s => s.test_number)
+          ])]
         : [activeTest];
 
       // คำนวณคะแนนเต็มมาตรฐานรายวิชาของรอบนั้นๆ

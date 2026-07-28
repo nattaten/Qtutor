@@ -229,6 +229,25 @@
     const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZzdXJnaW1rdXV4ZG1hbHhhd2ZyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzUxMDg1NTUsImV4cCI6MjA5MDY4NDU1NX0.N6BHHblAiwsZQ09LZaphrqqNCkpCbomDX1orZSkBLg0';
     const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
+    // Helper function to fetch all rows page-by-page from Supabase (bypassing the 1000 max_rows server limit)
+    async function fetchAll(fetchFn) {
+      let allData = [];
+      let from = 0;
+      const step = 1000;
+      let hasMore = true;
+      while (hasMore) {
+        const { data, error } = await fetchFn(from, from + step - 1);
+        if (error) throw error;
+        allData = allData.concat(data || []);
+        if (!data || data.length < step) {
+          hasMore = false;
+        } else {
+          from += step;
+        }
+      }
+      return allData;
+    }
+
     // ==================== GLOBAL STATE ====================
     // These are the single source of truth for metadata.
     // They are populated ONLY from score_settings, never from test_scores.
@@ -378,16 +397,20 @@
       (subjects || []).forEach(s => { subjectSortMap[s.subject_name] = s.sort_order; });
 
       // Fetch existing test numbers from score_settings (source of truth for tests)
-      const { data: settingsData } = await db
-        .from('score_settings')
-        .select('test_number')
-        .eq('course_code', code);
+      const settingsData = await fetchAll((from, to) =>
+        db.from('score_settings')
+          .select('test_number')
+          .eq('course_code', code)
+          .range(from, to)
+      );
 
       // Also check test_scores for any tests that exist there but not in score_settings
-      const { data: scoresData } = await db
-        .from('test_scores')
-        .select('test_number')
-        .eq('course_code', code);
+      const scoresData = await fetchAll((from, to) =>
+        db.from('test_scores')
+          .select('test_number')
+          .eq('course_code', code)
+          .range(from, to)
+      );
 
       const allTestNums = [
         ...new Set([
@@ -583,12 +606,14 @@
       document.getElementById('bulkScoreArea').classList.remove('hidden');
       document.getElementById('bulkTestLabel').textContent = `ครั้งที่ ${test}`;
 
-      const { data: enrollments } = await db
-        .from('enrollments')
-        .select('student_id, sort_order, students(id, nickname, full_name)')
-        .eq('course_code', code)
-        .order('sort_order', { ascending: true })
-        .order('student_id', { ascending: true });
+      const enrollments = await fetchAll((from, to) =>
+        db.from('enrollments')
+          .select('student_id, sort_order, students(id, nickname, full_name)')
+          .eq('course_code', code)
+          .order('sort_order', { ascending: true })
+          .order('student_id', { ascending: true })
+          .range(from, to)
+      );
 
       allStudents = (enrollments || []).map(e => ({
         id:       e.student_id,
@@ -601,11 +626,13 @@
       }
 
       // Fetch ONLY score from test_scores — full_score and topic are NOT in this table anymore
-      const { data: scores } = await db
-        .from('test_scores')
-        .select('student_id, subject, score, is_absent')
-        .eq('course_code', code)
-        .eq('test_number', +test);
+      const scores = await fetchAll((from, to) =>
+        db.from('test_scores')
+          .select('student_id, subject, score, is_absent')
+          .eq('course_code', code)
+          .eq('test_number', +test)
+          .range(from, to)
+      );
 
       currentScores = {};
       (scores || []).forEach(r => {
@@ -880,12 +907,14 @@
       container.innerHTML = '<p class="p-10 text-center loading-dots font-bold text-slate-400">กำลังโหลดข้อมูล...</p>';
 
       // Fetch enrollments
-      const { data: enrollments } = await db
-        .from('enrollments')
-        .select('student_id, sort_order, students(id, nickname, full_name)')
-        .eq('course_code', code)
-        .order('sort_order', { ascending: true })
-        .order('student_id', { ascending: true });
+      const enrollments = await fetchAll((from, to) =>
+        db.from('enrollments')
+          .select('student_id, sort_order, students(id, nickname, full_name)')
+          .eq('course_code', code)
+          .order('sort_order', { ascending: true })
+          .order('student_id', { ascending: true })
+          .range(from, to)
+      );
 
       if (!enrollments || !enrollments.length) {
         container.innerHTML = '<p class="p-10 text-center text-slate-400 font-bold">ไม่มีนักเรียนในคอร์สนี้</p>';
@@ -903,14 +932,15 @@
       (subjectsData || []).forEach(s => { subjectOrder[s.subject_name] = s.sort_order; });
 
       // Fetch score_settings for full_score + topic lookup
-      let settingsQ = db
-        .from('score_settings')
-        .select('test_number, subject, full_score, topic')
-        .eq('course_code', code);
-      if (subject)    settingsQ = settingsQ.eq('subject', subject);
-      if (testNumber) settingsQ = settingsQ.eq('test_number', +testNumber);
-
-      const { data: settingsRows } = await settingsQ;
+      const settingsRows = await fetchAll((from, to) => {
+        let settingsQ = db
+          .from('score_settings')
+          .select('test_number, subject, full_score, topic')
+          .eq('course_code', code);
+        if (subject)    settingsQ = settingsQ.eq('subject', subject);
+        if (testNumber) settingsQ = settingsQ.eq('test_number', +testNumber);
+        return settingsQ.range(from, to);
+      });
 
       // Build a lookup: test_number + subject -> { full_score, topic }
       const settingsLookup = {};
@@ -920,14 +950,15 @@
       });
 
       // Fetch test_scores (score only — no full_score or topic)
-      let q = db
-        .from('test_scores')
-        .select('student_id, test_number, subject, score')
-        .eq('course_code', code);
-      if (subject)    q = q.eq('subject', subject);
-      if (testNumber) q = q.eq('test_number', +testNumber);
-
-      const { data: scoreData } = await q;
+      const scoreData = await fetchAll((from, to) => {
+        let q = db
+          .from('test_scores')
+          .select('student_id, test_number, subject, score')
+          .eq('course_code', code);
+        if (subject)    q = q.eq('subject', subject);
+        if (testNumber) q = q.eq('test_number', +testNumber);
+        return q.range(from, to);
+      });
 
       const scoreMap = {};
       (scoreData || []).forEach(row => {

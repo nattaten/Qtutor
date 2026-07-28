@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="th">
 <head>
   <meta charset="UTF-8" />
@@ -395,6 +395,25 @@
     const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZzdXJnaW1rdXV4ZG1hbHhhd2ZyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzUxMDg1NTUsImV4cCI6MjA5MDY4NDU1NX0.N6BHHblAiwsZQ09LZaphrqqNCkpCbomDX1orZSkBLg0';
     const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
+    // Helper function to fetch all rows page-by-page from Supabase (bypassing the 1000 max_rows server limit)
+    async function fetchAll(fetchFn) {
+      let allData = [];
+      let from = 0;
+      const step = 1000;
+      let hasMore = true;
+      while (hasMore) {
+        const { data, error } = await fetchFn(from, from + step - 1);
+        if (error) throw error;
+        allData = allData.concat(data || []);
+        if (!data || data.length < step) {
+          hasMore = false;
+        } else {
+          from += step;
+        }
+      }
+      return allData;
+    }
+
     /* ===== STATE ===== */
     let allStudents = [], students = [], allScores = [], allCourses = [];
     let allSettings = [], allEnrollments = [], allSubjectsMeta = [];
@@ -468,24 +487,24 @@
     /* ===== INIT ===== */
     async function init() {
       try {
-        const [cRes, sRes, scRes, stRes, eRes, subRes] = await Promise.all([
+        const [cRes, studentsData, scoresData, settingsData, enrollmentsData, subjectsData] = await Promise.all([
           db.from('courses')
             .select('*')
             .eq('is_active', true)
             .order('sort_order', { ascending: true }),
-          db.from('students').select('*'),
-          db.from('test_scores').select('student_id, course_code, test_number, subject, score').limit(100000),
-          db.from('score_settings').select('course_code, test_number, subject, full_score, topic').limit(100000),
-          db.from('enrollments').select('course_code, student_id, sort_order, students(id, nickname, full_name)').limit(100000),
-          db.from('subjects').select('course_code, subject_name, sort_order').limit(100000)
+          fetchAll((from, to) => db.from('students').select('*').range(from, to)),
+          fetchAll((from, to) => db.from('test_scores').select('student_id, course_code, test_number, subject, score').range(from, to)),
+          fetchAll((from, to) => db.from('score_settings').select('course_code, test_number, subject, full_score, topic').range(from, to)),
+          fetchAll((from, to) => db.from('enrollments').select('course_code, student_id, sort_order, students(id, nickname, full_name)').range(from, to)),
+          fetchAll((from, to) => db.from('subjects').select('course_code, subject_name, sort_order').range(from, to))
         ]);
 
         allCourses  = cRes.data  || [];
-        allStudents = sRes.data  || [];
-        allScores   = scRes.data || [];
-        allSettings = stRes.data || [];
-        allEnrollments = eRes.data || [];
-        allSubjectsMeta = subRes.data || [];
+        allStudents = studentsData  || [];
+        allScores   = scoresData || [];
+        allSettings = settingsData || [];
+        allEnrollments = enrollmentsData || [];
+        allSubjectsMeta = subjectsData || [];
 
         const sel = document.getElementById('courseSelect');
 
@@ -505,37 +524,45 @@
 
 
     async function refreshCourseData(code) {
-      const [scRes, stRes, eRes, subRes] = await Promise.all([
-        db.from('test_scores')
-          .select('student_id, course_code, test_number, subject, score')
-          .eq('course_code', code)
-          .limit(100000),
-        db.from('score_settings')
-          .select('course_code, test_number, subject, full_score, topic')
-          .eq('course_code', code)
-          .limit(100000),
-        db.from('enrollments')
-          .select('course_code, student_id, sort_order, students(id, nickname, full_name)')
-          .eq('course_code', code)
-          .order('sort_order', { ascending: true })
-          .order('student_id', { ascending: true })
-          .limit(100000),
-        db.from('subjects')
-          .select('course_code, subject_name, sort_order')
-          .eq('course_code', code)
-          .order('sort_order', { ascending: true })
-          .limit(100000)
-      ]);
+      try {
+        const [scoresData, settingsData, enrollmentsData, subjectsData] = await Promise.all([
+          fetchAll((from, to) =>
+            db.from('test_scores')
+              .select('student_id, course_code, test_number, subject, score')
+              .eq('course_code', code)
+              .range(from, to)
+          ),
+          fetchAll((from, to) =>
+            db.from('score_settings')
+              .select('course_code, test_number, subject, full_score, topic')
+              .eq('course_code', code)
+              .range(from, to)
+          ),
+          fetchAll((from, to) =>
+            db.from('enrollments')
+              .select('course_code, student_id, sort_order, students(id, nickname, full_name)')
+              .eq('course_code', code)
+              .order('sort_order', { ascending: true })
+              .order('student_id', { ascending: true })
+              .range(from, to)
+          ),
+          fetchAll((from, to) =>
+            db.from('subjects')
+              .select('course_code, subject_name, sort_order')
+              .eq('course_code', code)
+              .order('sort_order', { ascending: true })
+              .range(from, to)
+          )
+        ]);
 
-      if (scRes.error) throw scRes.error;
-      if (stRes.error) throw stRes.error;
-      if (eRes.error) throw eRes.error;
-      if (subRes.error) throw subRes.error;
-
-      allScores = scRes.data || [];
-      allSettings = stRes.data || [];
-      allEnrollments = eRes.data || [];
-      allSubjectsMeta = subRes.data || [];
+        allScores = scoresData || [];
+        allSettings = settingsData || [];
+        allEnrollments = enrollmentsData || [];
+        allSubjectsMeta = subjectsData || [];
+      } catch (err) {
+        console.error('Refresh course data error:', err);
+        throw err;
+      }
     }
 
     async function onCourseChange() {

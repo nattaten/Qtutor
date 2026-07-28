@@ -143,6 +143,25 @@
             return toGDriveEmbed(url) || url;
         }
 
+        // Helper function to fetch all rows page-by-page from Supabase (bypassing the 1000 max_rows server limit)
+        async function fetchAll(fetchFn) {
+            let allData = [];
+            let from = 0;
+            const step = 1000;
+            let hasMore = true;
+            while (hasMore) {
+                const { data, error } = await fetchFn(from, from + step - 1);
+                if (error) throw error;
+                allData = allData.concat(data || []);
+                if (!data || data.length < step) {
+                    hasMore = false;
+                } else {
+                    from += step;
+                }
+            }
+            return allData;
+        }
+
         // ── Init ─────────────────────────────────────────────────────
         async function init() {
             const user = JSON.parse(sessionStorage.getItem('student_user'));
@@ -151,20 +170,22 @@
             // แสดงชื่อคอร์สที่ Badge
             document.getElementById('courseBadge').textContent = user.course_name;
 
-            // ดึงข้อมูลกรองตาม course_code
-            const { data, error } = await db
-                .from('videos')
-                .select('*')
-                .eq('course_code', user.course_code)
-                .order('subject',      { ascending: true })
-                .order('order_number', { ascending: true });
+            try {
+                // ดึงข้อมูลกรองตาม course_code
+                const data = await fetchAll((from, to) =>
+                    db.from('videos')
+                        .select('*')
+                        .eq('course_code', user.course_code)
+                        .order('subject',      { ascending: true })
+                        .order('order_number', { ascending: true })
+                        .range(from, to)
+                );
 
-            if (error) {
+                renderVideos(data || []);
+            } catch (err) {
                 document.getElementById('videoContent').innerHTML =
                     '<p class="text-center text-red-400 mt-10">เกิดข้อผิดพลาดในการโหลดข้อมูล</p>';
-                return;
             }
-            renderVideos(data || []);
         }
 
         // ── Render ───────────────────────────────────────────────────

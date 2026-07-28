@@ -219,12 +219,38 @@
 
     async function init() { await loadCourses(); }
 
+    // Helper function to fetch all rows page-by-page from Supabase (bypassing the 1000 max_rows server limit)
+    async function fetchAll(fetchFn) {
+      let allData = [];
+      let from = 0;
+      const step = 1000;
+      let hasMore = true;
+      while (hasMore) {
+        const { data, error } = await fetchFn(from, from + step - 1);
+        if (error) throw error;
+        allData = allData.concat(data || []);
+        if (!data || data.length < step) {
+          hasMore = false;
+        } else {
+          from += step;
+        }
+      }
+      return allData;
+    }
+
     async function loadCourses() {
       const grid = document.getElementById('courseGrid');
       grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:40px 0;color:#94a3b8;font-weight:600;">กำลังโหลด...</div>';
 
       const { data: courses } = await db.from('courses').select('*').order('sort_order', { ascending: true });
-      const { data: enrollments } = await db.from('enrollments').select('course_code');
+      let enrollments = [];
+      try {
+        enrollments = await fetchAll((from, to) =>
+          db.from('enrollments').select('course_code').range(from, to)
+        );
+      } catch (error) {
+        console.error(error);
+      }
 
       const countMap = {};
       (enrollments || []).forEach(en => {

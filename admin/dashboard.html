@@ -365,22 +365,47 @@
       document.getElementById('nextBanner').classList.add('hidden');
     }
 
+    // Helper function to fetch all rows page-by-page from Supabase (bypassing the 1000 max_rows server limit)
+    async function fetchAll(fetchFn) {
+      let allData = [];
+      let from = 0;
+      const step = 1000;
+      let hasMore = true;
+      while (hasMore) {
+        const { data, error } = await fetchFn(from, from + step - 1);
+        if (error) throw error;
+        allData = allData.concat(data || []);
+        if (!data || data.length < step) {
+          hasMore = false;
+        } else {
+          from += step;
+        }
+      }
+      return allData;
+    }
+
     // ── Stats (now reads from score_settings for test count & full_score) ─────
     async function loadStats(code) {
       try {
-        const [studRes, settingsRes, scoresRes, solRes, vidRes] = await Promise.all([
+        const [studRes, settingsData, scoresData, solRes, vidRes] = await Promise.all([
           // Student count
           db.from('enrollments').select('id', { count: 'exact' }).eq('course_code', code),
 
           // score_settings: source of truth for test count, full_score, subject
-          db.from('score_settings')
-            .select('test_number, subject, full_score')
-            .eq('course_code', code),
+          fetchAll((from, to) =>
+            db.from('score_settings')
+              .select('test_number, subject, full_score')
+              .eq('course_code', code)
+              .range(from, to)
+          ),
 
           // test_scores: raw student marks only
-          db.from('test_scores')
-            .select('student_id, test_number, subject, score')
-            .eq('course_code', code),
+          fetchAll((from, to) =>
+            db.from('test_scores')
+              .select('student_id, test_number, subject, score')
+              .eq('course_code', code)
+              .range(from, to)
+          ),
 
           // Content counts (unchanged)
           db.from('solutions').select('id', { count: 'exact' }).eq('course_code', code),
@@ -394,7 +419,7 @@
         document.getElementById('statContent').textContent = (solRes.count ?? 0) + (vidRes.count ?? 0);
 
         // ── Test count from score_settings (authoritative) ─────────────────
-        const settings = settingsRes.data || [];
+        const settings = settingsData || [];
         const uniqueTests = [...new Set(settings.map(s => s.test_number))];
         document.getElementById('statTotalTests').textContent =
           uniqueTests.length > 0 ? `${uniqueTests.length}` : '—';
@@ -406,7 +431,7 @@
           settingsMap[`${s.test_number}:${s.subject}`] = +s.full_score;
         });
 
-        const scores = scoresRes.data || [];
+        const scores = scoresData || [];
 
         if (scores.length > 0 && settings.length > 0) {
           // Group scores by student
