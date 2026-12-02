@@ -16,7 +16,7 @@
     .field-label { font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px; display: block; }
     .input { background: #fff; border: 2px solid #e2e8f0; border-radius: 12px; padding: 11px 13px; font-size: 15px; font-weight: 600; color: #1e293b; width: 100%; transition: border-color 0.15s; outline: none; }
     .input:focus { border-color: #6366f1; }
-    .score-input { background: #f8fafc; border: 2px solid #e2e8f0; border-radius: 10px; padding: 10px 8px; font-size: 18px; font-weight: 900; color: #1e293b; width: 100%; text-align: center; outline: none; transition: all 0.2s; }
+    .score-input { background: #f8fafc; border: 2px solid #e2e8f0; border-radius: 10px; padding: 10px 8px; font-size: 18px; font-weight: 500; color: #1e293b; width: 100%; text-align: center; outline: none; transition: all 0.2s; }
     .score-input:focus { border-color: #6366f1; background: #fff; }
     .score-input.valid { background: #dcfce7; border-color: #22c55e; }
     .score-input.invalid { background: #fee2e2; border-color: #ef4444; }
@@ -74,6 +74,77 @@
     .scrollbar-hide::-webkit-scrollbar { display: none; }
     .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
     @keyframes shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-5px); } 75% { transform: translateX(5px); } }
+    /* ===== RETAKE STATUS COLORS ===== */
+    .score-input.retake-fail {
+      background: #fee2e2 !important;
+      border-color: #ef4444 !important;
+      color: #991b1b !important;
+    }
+    .score-input.retake-pass {
+      background: #dcfce7 !important;
+      border-color: #22c55e !important;
+      color: #166534 !important;
+    }
+    .score-input.retake-submitted {
+      background: #f8fafc !important;
+      border-color: #e2e8f0 !important;
+      color: #1e293b !important;
+    }
+
+    /* ===== RETAKE CHECKBOX ===== */
+    .retake-check {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      margin-top: 4px;
+      font-size: 10px;
+      font-weight: 700;
+      color: #dc2626;
+      cursor: pointer;
+    }
+    .retake-check input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      accent-color: #dc2626;
+      cursor: pointer;
+    }
+    .retake-check.disabled {
+      color: #cbd5e1;
+      cursor: not-allowed;
+    }
+    .retake-check.disabled input {
+      cursor: not-allowed;
+    }
+
+    /* ===== LEGEND ===== */
+    .retake-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 10px 14px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      margin-bottom: 10px;
+      font-size: 11px;
+      font-weight: 700;
+      color: #475569;
+    }
+    .retake-legend .dot {
+      width: 12px; height: 12px;
+      border-radius: 3px;
+      display: inline-block;
+      margin-right: 4px;
+      vertical-align: middle;
+    }
+
+    .retake-check.submitted {
+      color: #16a34a;
+    }
+    .retake-check.submitted input {
+      accent-color: #16a34a;
+    }
   </style>
 </head>
 <body class="bg-slate-50 flex overflow-x-hidden">
@@ -262,7 +333,9 @@
     let appStateValid    = false;
     let lastValidCourseCode = null;
     let lastValidTestNumber = null;
-
+    let enableRetake = false;      // 🔥 คอร์สนี้เปิดฟีเจอร์ retake ไหม
+    let passThresholds = {};       // 🔥 subject -> pass_threshold (%)
+    let currentRetakes = {};       // 🔥 student_id -> subject -> boolean
     // True only after score_settings has fully loaded into fullScores/currentTopics.
     // The Save button (Step 3) stays disabled until this is true.
     let dataReadyToSave = false;
@@ -329,7 +402,7 @@
     async function loadSettingsFromDB(courseCode, testNumber) {
       const { data, error } = await db
         .from('score_settings')
-        .select('subject, full_score, topic')
+        .select('subject, full_score, topic, pass_threshold')
         .eq('course_code', courseCode)
         .eq('test_number', +testNumber);
 
@@ -338,15 +411,16 @@
         return;
       }
 
-      fullScores    = {};
-      currentTopics = {};
+      fullScores     = {};
+      currentTopics  = {};
+      passThresholds = {};   // 🔥 reset
 
       (data || []).forEach(row => {
-        fullScores[row.subject] = row.full_score;
+        fullScores[row.subject]     = row.full_score;
+        passThresholds[row.subject] = row.pass_threshold ?? 60;  // 🔥 default 60
         if (row.topic != null && row.topic !== '') {
           currentTopics[row.subject] = row.topic;
         }
-        // Subjects with no topic in DB are intentionally absent in currentTopics.
       });
     }
 
@@ -380,10 +454,11 @@
       // Fetch course display mode
       const { data: courseData } = await db
         .from('courses')
-        .select('score_display_mode')
+        .select('score_display_mode, enable_retake')
         .eq('course_code', code)
         .limit(1);
       scoreDisplayMode = courseData?.[0]?.score_display_mode || 'default';
+      enableRetake     = courseData?.[0]?.enable_retake === true;   // 🔥
 
       // Fetch subjects (must complete before test numbers are rendered)
       const { data: subjects } = await db
@@ -502,34 +577,56 @@
       container.innerHTML = '';
 
       allSubjects.forEach(subject => {
-        // Fallback to sensible defaults if this subject has no entry yet in score_settings
-        const score        = fullScores[subject] ?? 10;
+        const score         = fullScores[subject] ?? 10;
         const topicForInput = currentTopics[subject] || '';
+        const threshold     = passThresholds[subject] ?? 60;   // 🔥
 
         const topicField = scoreDisplayMode === 'by_subject'
           ? `<input id="topic_${subject}" type="text" value="${topicForInput}" placeholder="เช่น การเคลื่อนที่" class="input text-base font-normal">`
           : '';
 
+        // 🔥 ช่องเกณฑ์ผ่าน — แสดงเฉพาะเมื่อ enableRetake
+        const thresholdField = enableRetake
+          ? `
+            <div>
+              <label class="field-label text-xs">เกณฑ์ผ่าน (%)</label>
+              <input id="threshold_${subject}" type="number" value="${threshold}" min="0" max="100"
+                class="input text-center py-2 text-base font-black">
+            </div>
+          `
+          : '';
+
+        // 🔥 จัด layout: ถ้ามี threshold → 3 คอลัมน์, ไม่มี → 2 คอลัมน์
+        const gridStyle = enableRetake
+          ? 'grid-template-columns:1fr 1fr 1fr;gap:10px;'
+          : 'grid-template-columns:1fr 1fr;gap:12px;';
+
         const html = scoreDisplayMode === 'by_subject'
           ? `
             <div class="bg-blue-50 rounded-xl p-3">
               <label class="field-label text-blue-700">${subject}</label>
-              <div class="two-col-inline">
+              <div style="display:grid;${gridStyle}align-items:flex-end;">
                 <div>
                   <label class="field-label text-xs">คะแนนเต็ม</label>
-                  <input id="fullScore_${subject}" type="number" value="${score}" min="1" class="input text-center py-2 text-base font-black">
+                  <input id="fullScore_${subject}" type="number" value="${score}" min="1"
+                    class="input text-center py-2 text-base font-black">
                 </div>
                 <div>
                   <label class="field-label text-xs">หัวข้อ</label>
                   ${topicField}
                 </div>
+                ${thresholdField}
               </div>
             </div>
           `
           : `
             <div class="bg-blue-50 rounded-xl p-3">
               <label class="field-label text-blue-700">${subject} — คะแนนเต็ม</label>
-              <input id="fullScore_${subject}" type="number" value="${score}" min="1" class="input text-center py-2 text-base font-black">
+              <div style="display:grid;${gridStyle}align-items:flex-end;">
+                <input id="fullScore_${subject}" type="number" value="${score}" min="1"
+                  class="input text-center py-2 text-base font-black">
+                ${thresholdField}
+              </div>
             </div>
           `;
 
@@ -560,11 +657,15 @@
           : undefined;
 
         const parsedFull = parseFloat(fullScoreRaw);
+        const parsedThreshold = parseFloat(document.getElementById(`threshold_${subject}`)?.value);
         const row = {
           course_code: code,
           test_number: +test,
           subject:     subject,
-          full_score:  (!isNaN(parsedFull) && parsedFull > 0) ? parsedFull : (fullScores[subject] ?? 10)
+          full_score:  (!isNaN(parsedFull) && parsedFull > 0) ? parsedFull : (fullScores[subject] ?? 10),
+          pass_threshold: (!isNaN(parsedThreshold) && parsedThreshold >= 0 && parsedThreshold <= 100)
+            ? parsedThreshold
+            : (passThresholds[subject] ?? 60)   // 🔥
         };
 
         // Include topic only if input is non-empty (don't overwrite a real topic with blank)
@@ -628,16 +729,19 @@
       // Fetch ONLY score from test_scores — full_score and topic are NOT in this table anymore
       const scores = await fetchAll((from, to) =>
         db.from('test_scores')
-          .select('student_id, subject, score, is_absent')
+          .select('student_id, subject, score, is_absent, retake_submitted')   // 🔥
           .eq('course_code', code)
           .eq('test_number', +test)
           .range(from, to)
       );
 
-      currentScores = {};
+      currentScores  = {};
+      currentRetakes = {};   // 🔥 reset
       (scores || []).forEach(r => {
         if (!currentScores[r.student_id]) currentScores[r.student_id] = {};
-        currentScores[r.student_id][r.subject] = r.score;
+        if (!currentRetakes[r.student_id]) currentRetakes[r.student_id] = {};
+        currentScores[r.student_id][r.subject]  = r.score;
+        currentRetakes[r.student_id][r.subject] = r.retake_submitted === true;   // 🔥
       });
 
       renderScoreTable();
@@ -649,25 +753,71 @@
       const container = document.getElementById('scoreTableContainer');
       container.innerHTML = '';
 
-      let headerHtml = '<div class="grid gap-2 mb-3" style="grid-template-columns: 50px 160px ' + allSubjects.map(() => '100px').join(' ') + '">';
+      
+
+      // Header
+      let headerHtml = '<div class="grid gap-2 mb-3" style="grid-template-columns: 50px 160px ' + allSubjects.map(() => '110px').join(' ') + '">';
       headerHtml += '<div class="font-black text-slate-600 text-xs py-2 text-center">ลำดับ</div>';
       headerHtml += '<div class="font-black text-slate-600 text-xs py-2">นักเรียน</div>';
       allSubjects.forEach(subject => {
-        const full = fullScores[subject] ?? 50;
-        headerHtml += `<div class="subject-column-header">${subject}<br><span class="max-score-display">/${full}</span></div>`;
+        const full      = fullScores[subject] ?? 50;
+        const threshold = passThresholds[subject] ?? 60;
+        const thText    = enableRetake
+          ? `<div style="font-size:9px;color:#dc2626;font-weight:700;">ผ่าน ≥ ${threshold}%</div>`
+          : '';
+        headerHtml += `<div class="subject-column-header">${subject}<br><span class="max-score-display">/${full}</span>${thText}</div>`;
       });
       headerHtml += '</div>';
-      container.innerHTML = headerHtml;
+      container.innerHTML += headerHtml;
 
+      // Rows
       allStudents.forEach((student, idx) => {
-        let rowHtml = `<div class="score-table-row" style="grid-template-columns: 50px 160px ${allSubjects.map(() => '100px').join(' ')}">`;
+        let rowHtml = `<div class="score-table-row" style="grid-template-columns: 50px 160px ${allSubjects.map(() => '110px').join(' ')}">`;
         rowHtml += `<div class="student-index-cell">${idx + 1}</div>`;
         rowHtml += `<div class="student-name-cell">${student.nickname}</div>`;
 
         allSubjects.forEach((subject, subjIdx) => {
-          const scoreVal = currentScores[student.id]?.[subject] ?? '';
-          const full     = fullScores[subject] ?? 50;
-          const inputId  = `score_${student.id}_${subject}`;
+          const scoreVal  = currentScores[student.id]?.[subject] ?? '';
+          const full      = fullScores[subject] ?? 50;
+          const threshold = passThresholds[subject] ?? 60;
+          const submitted = currentRetakes[student.id]?.[subject] === true;
+          const inputId   = `score_${student.id}_${subject}`;
+
+          // 🔥 คำนวณสถานะสี
+
+          let statusClass = '';
+          const numVal = parseFloat(scoreVal);
+          if (enableRetake && !isNaN(numVal) && scoreVal !== '') {
+            const pct = (numVal / full) * 100;
+            if (pct >= threshold) {
+              statusClass = '';   // 🔥 ผ่าน → สีเริ่มต้น (ไม่เขียว)
+            } else if (submitted) {
+              statusClass = 'retake-submitted';
+            } else {
+              statusClass = 'retake-fail';
+            }
+          }
+
+          // 🔥 Checkbox — แสดงเฉพาะเมื่อ enableRetake
+          let checkboxHtml = '';
+          if (enableRetake && scoreVal !== '' && !isNaN(numVal)) {
+            const isPass = !isNaN(numVal) && scoreVal !== '' && (numVal / full) * 100 >= threshold;
+            const disabled = isPass;   // ผ่าน → ติ๊กไม่ได้
+            const checked  = submitted;
+            const label    = isPass ? 'ผ่าน !' : (checked ? '✓ ส่งแล้ว' : 'ยังไม่ได้ส่ง');
+            const cls      = isPass ? 'retake-check disabled' : (checked ? 'retake-check submitted' : 'retake-check');
+            checkboxHtml = `
+              <label class="${cls}">
+                <input type="checkbox"
+                  id="retake_${student.id}_${subject}"
+                  data-student-id="${student.id}"
+                  data-subject="${subject}"
+                  ${checked ? 'checked' : ''}
+                  ${disabled ? 'disabled' : ''}
+                  onchange="onRetakeToggle(this)">
+                <span>${label}</span>
+              </label>`;
+          }
 
           rowHtml += `
             <div class="score-cell">
@@ -677,7 +827,7 @@
                 inputmode="decimal"
                 value="${scoreVal}"
                 placeholder="–"
-                class="score-input text-sm py-2"
+                class="score-input text-sm py-2 ${statusClass}"
                 data-student-id="${student.id}"
                 data-subject="${subject}"
                 data-full="${full}"
@@ -686,6 +836,7 @@
                 onchange="validateScoreInput(this)"
                 onkeydown="handleScoreKeyNavigation(event, this)"
               >
+              ${checkboxHtml}
             </div>
           `;
         });
@@ -717,8 +868,49 @@
       }
 
       input.classList.add('valid');
+      refreshRetakeColors();   // 🔥
       checkIfAllValid();
       return true;
+    }
+    // 🔥 เมื่อติ๊ก/ยกเลิก checkbox "ส่งแล้ว"
+    function onRetakeToggle(checkbox) {
+      const sid     = checkbox.dataset.studentId;
+      const subject = checkbox.dataset.subject;
+      const checked = checkbox.checked;
+
+      if (!currentRetakes[sid]) currentRetakes[sid] = {};
+      currentRetakes[sid][subject] = checked;
+
+      // re-render เฉพาะ cell นี้ (หรือ re-render ทั้งตาราง)
+      renderScoreTable();
+    }
+
+    // 🔥 re-validate ทุกช่อง + update สี (เรียกหลัง validateScoreInput)
+    function refreshRetakeColors() {
+      if (!enableRetake) return;
+      document.querySelectorAll('#scoreTableContainer .score-input').forEach(inp => {
+        const sid     = inp.dataset.studentId;
+        const subject = inp.dataset.subject;
+        const full    = +inp.dataset.full;
+        const threshold = passThresholds[subject] ?? 60;
+        const submitted = currentRetakes[sid]?.[subject] === true;
+
+        inp.classList.remove('retake-pass', 'retake-fail', 'retake-submitted');
+
+        const val = inp.value.trim();
+        if (val === '') return;
+        const num = parseFloat(val);
+        if (isNaN(num)) return;
+
+        const pct = (num / full) * 100;
+        if (pct >= threshold) {
+          inp.classList.add('retake-pass');
+        } else if (submitted) {
+          inp.classList.add('retake-submitted');
+        } else {
+          inp.classList.add('retake-fail');
+        }
+      });
     }
 
     function checkIfAllValid() {
@@ -785,9 +977,8 @@
             student_id:  student.id,
             test_number: +test,
             subject:     subject,
-            score: (val === '' || val == null) ? null : parseFloat(val)
-            // ⛔ full_score intentionally omitted — it lives in score_settings
-            // ⛔ topic     intentionally omitted — it lives in score_settings
+            score: (val === '' || val == null) ? null : parseFloat(val),
+            retake_submitted: currentRetakes[student.id]?.[subject] === true   // 🔥
           });
         });
       });
@@ -807,9 +998,8 @@
         btn.textContent = '✅ บันทึกเรียบร้อย!';
         showToast('✅ บันทึกคะแนนทั้งหมดเรียบร้อย (test_scores)');
         sessionStorage.removeItem(pendingKey(code));
-
         await refreshRankings(code);
-
+        refreshRetakeColors();
         setTimeout(() => {
           btn.classList.remove('success');
           btn.textContent = '💾 บันทึกคะแนนทั้งหมด';
