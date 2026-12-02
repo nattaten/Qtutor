@@ -17,6 +17,23 @@
         canvas { max-width: 100% !important; }
         .table-container::-webkit-scrollbar { height: 4px; }
         .table-container::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+        /* ===== RETAKE STATUS (Student View) ===== */
+        /* ===== RETAKE STATUS (Student View) ===== */
+        .status-badge {
+            display: inline-flex;
+            align-items: flex-start;
+            gap: 3px;
+            padding: 4px 8px;
+            border-radius: 8px;
+            font-size: 9px;
+            font-weight: 800;
+            line-height: 1.25;
+            text-align: left;
+            max-width: 110px;
+        }
+        .status-pending   { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; }  /* แดง: ยังไม่ส่ง */
+        .status-submitted { background: #ffedd5; color: #9a3412; border: 1px solid #fed7aa; }  /* ส้มอ่อน: ส่งแล้ว */
+        .status-pass      { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }  /* ผ่าน */
     </style>
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#2563eb">
@@ -55,7 +72,7 @@
         <!-- Course Cover -->
         <div class="mb-6 rounded-[2rem] overflow-hidden shadow-md border border-white">
             <img id="courseCover" src="https://images.unsplash.com/photo-1635070041078-e363dbe005cb?q=80&w=800"
-                 class="w-full h-48 object-cover bg-slate-200" alt="Course Cover">
+                class="w-full h-48 object-cover bg-slate-200" alt="Course Cover">
         </div>
 
         <!-- Chart Card -->
@@ -99,20 +116,23 @@
                 r => r.test_number === testNumber && r.subject === subject
             );
             return {
-                full_score: row?.full_score ?? 0,          // 0 signals "missing"
-                topic:      row?.topic      ?? null         // null → show placeholder
+                full_score: row?.full_score ?? 0,
+                topic:      row?.topic      ?? null,
+                pass_threshold: row?.pass_threshold ?? 60   
             };
-        }
+            }
 
         // Enrich a raw test_scores row with full_score + topic from score_settings.
         function enrichScore(sc) {
             const meta = getSettings(sc.test_number, sc.subject);
             return {
                 ...sc,
-                full_score: meta.full_score,  // always from score_settings
-                topic:      meta.topic        // always from score_settings
+                full_score: meta.full_score,
+                topic:      meta.topic,
+                pass_threshold: meta.pass_threshold ?? 60,    
+                retake_submitted: sc.retake_submitted === true   
             };
-        }
+            }
 
         // =====================================================
         // INIT
@@ -128,18 +148,18 @@
             try {
                 const [courseRes, scoreRes, settingsRes, subjectsRes] = await Promise.all([
                     db.from('courses')
-                        .select('*')
+                        .select('*, enable_retake')   // 🔥 เพิ่ม enable_retake
                         .eq('course_code', userData.course_code)
                         .maybeSingle(),
 
                     db.from('test_scores')
-                        .select('student_id, course_code, test_number, subject, score')
+                        .select('student_id, course_code, test_number, subject, score, retake_submitted')   // 🔥 เพิ่ม retake_submitted
                         .eq('student_id',   userData.id)
                         .eq('course_code',  userData.course_code)
                         .order('test_number', { ascending: true }),
 
                     db.from('score_settings')
-                        .select('test_number, subject, full_score, topic')
+                        .select('test_number, subject, full_score, topic, pass_threshold')   // 🔥 เพิ่ม pass_threshold
                         .eq('course_code', userData.course_code),
 
                     db.from('subjects')
@@ -194,7 +214,7 @@
                     renderSummaryTable(scores, threshold);
                 } else {
                     setupChart(scores, threshold);
-                    renderBySubject(scores, threshold);
+                    renderBySubject(scores, threshold, courseInfo);
                 }
 
             } catch (err) { console.error('Error in init():', err); }
@@ -396,25 +416,48 @@
         // =====================================================
         // BY-SUBJECT MODE — RENDER
         // =====================================================
-        function renderBySubject(scores, threshold) {
+        // ใส่ไว้ก่อนฟังก์ชันนี้ (ถ้ายังไม่มี) เพื่อกัน HTML injection จากชื่อวิชา/หัวข้อ
+        const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+            ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+        function renderBySubject(scores, threshold, courseInfo) {
             const subjects = sortedSubjects(scores);
+            const retakeOn = courseInfo?.enable_retake === true;
 
             document.getElementById('scoreContainer').innerHTML = subjects.map(sub => {
-                // ดึงคะแนนรายวิชานี้ ซึ่งกรองตัวที่มีค่า null ออกไปแล้วตั้งแต่ต้นในฟังก์ชัน init()
                 const subScores = scores
                     .filter(s => s.subject === sub)
-                    .sort((a,b) => a.test_number - b.test_number);
+                    .sort((a, b) => a.test_number - b.test_number);
 
-                // 🔥 เงื่อนไขเด็ด: ถ้าวิชานี้ยังไม่มีคะแนนบันทึกไว้เลยสักครั้งเดียว ไม่ต้องวาดตัวการ์ดวิชานี้ออกมาเลย
                 if (!subScores.length) return '';
 
                 const rows = subScores.map(s => {
-                    const hasFull    = s.full_score > 0;
-                    const pct        = hasFull ? (s.score / s.full_score * 100).toFixed(0) : null;
-                    const scoreDisp  = hasFull ? `${s.score}/${s.full_score}` : `${s.score}/—`;
-                    const topicDisp  = s.topic || '<span class="text-slate-300 italic">ไม่มีข้อมูลเนื้อหา</span>';
-                    const pctBadge   = pct !== null
-                        ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-black ${+pct >= threshold ? 'bg-emerald-100 text-emerald-600' : 'bg-red-100 text-red-600'}">${pct}%</span>`
+                    const hasFull   = s.full_score > 0;
+                    const passLine  = s.pass_threshold ?? 60;                 // เกณฑ์จาก score_settings
+                    const pctRaw    = hasFull ? (s.score / s.full_score) * 100 : null;  // ไม่ปัด เหมือนฝั่งแอดมิน
+                    const pct       = pctRaw !== null ? pctRaw.toFixed(0) : null;       // ปัดเฉพาะตอนแสดงผล
+                    const isPass    = pctRaw !== null && pctRaw >= passLine;
+                    const scoreDisp = hasFull ? `${s.score}/${s.full_score}` : `${s.score}/—`;
+                    const topicDisp = s.topic
+                        ? esc(s.topic)
+                        : '<span class="text-slate-300 italic">ไม่มีข้อมูลเนื้อหา</span>';
+
+                    // ===== คอลัมน์สถานะ =====
+                    let statusHtml = '';
+                    if (retakeOn) {
+                        if (pctRaw === null) {
+                            statusHtml = `<span class="text-slate-300 text-[10px]">—</span>`;
+                        } else if (isPass) {
+                            statusHtml = `<span class="status-badge status-pass"><span>✓</span><span>ผ่าน</span></span>`;
+                        } else if (s.retake_submitted) {
+                            statusHtml = `<span class="status-badge status-submitted"><span>✅</span><span>ส่งแล้ว</span></span>`;
+                        } else {
+                            statusHtml = `<span class="status-badge status-pending"><span>🔄</span><span>ยังไม่ได้ส่ง</span></span>`;
+                        }
+                    }
+
+                    const pctBadge = pct !== null
+                        ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-black ${isPass ? 'bg-emerald-100 text-emerald-600' : 'bg-red-100 text-red-600'}">${pct}%</span>`
                         : `<span class="px-2 py-0.5 rounded-md text-[10px] font-black bg-slate-100 text-slate-400">—</span>`;
 
                     return `<tr class="border-b border-slate-50 last:border-0">
@@ -422,21 +465,31 @@
                         <td class="py-4 text-[11px] text-slate-500">${topicDisp}</td>
                         <td class="py-4 text-right font-black text-slate-800 text-sm">${scoreDisp}</td>
                         <td class="py-4 text-right">${pctBadge}</td>
+                        ${retakeOn ? `<td class="py-4 pl-2 text-center">${statusHtml}</td>` : ''}
                     </tr>`;
                 }).join('');
 
                 const safeSubId = sub.replace(/\s+/g, '_').replace(/[^a-zA-Z0-9_ก-๙]/g, '');
                 return `<div id="card-${safeSubId}" class="bg-white rounded-[2rem] p-6 shadow-sm border border-slate-50">
                     <div class="flex justify-between items-center mb-4">
-                        <h4 class="text-md font-black italic">📚 ${sub}</h4>
-                        <button onclick="saveCard('card-${safeSubId}', '${sub}')" class="text-[9px] font-black text-indigo-500 bg-indigo-50 px-3 py-1 rounded-full btn-save">บันทึกรูป</button>
+                        <h4 class="text-md font-black italic">📚 ${esc(sub)}</h4>
+                        <button onclick="saveCard('card-${safeSubId}', this.dataset.name)" data-name="${esc(sub)}"
+                            class="text-[9px] font-black text-indigo-500 bg-indigo-50 px-3 py-1 rounded-full btn-save">บันทึกรูป</button>
                     </div>
-                    <table class="w-full text-left">
-                        <thead class="text-[10px] font-black uppercase text-slate-500 border-b border-slate-100">
-                            <tr><th class="pb-2 w-12">No.</th><th class="pb-2">เนื้อหา</th><th class="pb-2 text-right">คะแนน</th><th class="pb-2 text-right">%</th></tr>
-                        </thead>
-                        <tbody>${rows}</tbody>
-                    </table>
+                    <div class="table-container overflow-x-auto">
+                        <table class="w-full text-left">
+                            <thead class="text-[10px] font-black uppercase text-slate-500 border-b border-slate-100">
+                                <tr>
+                                    <th class="pb-2 w-12">No.</th>
+                                    <th class="pb-2">เนื้อหา</th>
+                                    <th class="pb-2 text-right">คะแนน</th>
+                                    <th class="pb-2 text-right">%</th>
+                                    ${retakeOn ? '<th class="pb-2 pl-2 text-center">ข้อสอบปรับคะแนน</th>' : ''}
+                                </tr>
+                            </thead>
+                            <tbody>${rows}</tbody>
+                        </table>
+                    </div>
                 </div>`;
             }).join('');
         }
@@ -486,4 +539,5 @@
             });
         }
     </script>
+    </body>
 </html>
